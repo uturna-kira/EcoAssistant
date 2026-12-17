@@ -230,3 +230,11 @@ venv/
 *.db
 .DS_Store
 Thumbs.db
+
+# EcoAssistant: локальные персональные данные и служебное состояние
+volunteers.csv
+photos/*
+!photos/.gitkeep
+birthday_state.json
+birthday_state.json.tmp
+.pytest_tmp/
