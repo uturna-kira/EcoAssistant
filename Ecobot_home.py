@@ -9,6 +9,7 @@ from vk_api.keyboard import VkKeyboard, VkKeyboardColor
 from vk_api.longpoll import VkEventType, VkLongPoll
 
 import config
+import predictions
 from birthdays import start_birthday_scheduler
 from config import ALLOWED_USERS, BONUS_USERS, COORDINATORS
 from storage import (
@@ -56,6 +57,7 @@ def get_main_keyboard(user_id=None):
     ]
     if user_id in BONUS_USERS:
         rows[2].append(("Список на бонусы", VkKeyboardColor.SECONDARY))
+    rows.append([(predictions.BUTTON, VkKeyboardColor.POSITIVE)])
     return _make_keyboard(rows)
 
 
@@ -163,6 +165,7 @@ def about_text(user_id=None):
         "/about — эта справка",
         "/getid — ваш VK ID",
         "/mysum — ваша статистика",
+        f"/cookie или «{predictions.BUTTON}» — предсказание дня",
         "/totalsum — общая статистика (координаторы)",
         "записать — внести сдачу",
         "/cancel или отмена — отменить ввод",
@@ -263,8 +266,15 @@ def handle_message(vk, user_id, raw_text, state=None, web_secret=None):
     if low == "/about":
         send_message(vk, user_id, about_text(user_id))
         return
+    if low in ("/cookie", predictions.BUTTON.casefold()):
+        send_message(vk, user_id, predictions.cookie_message(vk, user_id))
+        return
     if low in ("привет", "старт", "начать"):
-        send_message(vk, user_id, "Привет! Для учёта напиши 'записать'.")
+        keyboard = None if user_id in state else _make_keyboard([
+            [("Записать", VkKeyboardColor.PRIMARY)],
+            [(predictions.BUTTON, VkKeyboardColor.POSITIVE)],
+        ])
+        send_message(vk, user_id, "Привет! Для учёта напиши 'записать'.", keyboard)
         return
     if low in ("/cancel", "отмена"):
         state.pop(user_id, None)

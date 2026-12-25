@@ -238,3 +238,14 @@ photos/*
 birthday_state.json
 birthday_state.json.tmp
 .pytest_tmp/
+
+# Локальные резервные копии списка волонтёров
+volunteers.before-*.bak
+volunteers-*.xlsx
+~$volunteers-*.xlsx
+
+# Сводная таблица с фотографиями и локальная статистика выбора
+/Общая таблица.xlsx
+/~$Общая таблица.xlsx
+/volunteers.selection.json
+/volunteers.selection.json.tmp

@@ -46,7 +46,7 @@ def test_add_generates_ids_and_roundtrips(tmp_path):
     rows = vol.read_volunteers(path)
     assert len(rows) == 2
     assert rows[0]["фамилия"] == "Иванов"
-    assert rows[0]["др"] == "01.02.1990"
+    assert rows[0]["др"] == "01.02"
     assert rows[1]["vk"] == "id999"
     assert list(rows[0]) == vol.FIELDNAMES
     assert path.read_bytes().startswith(b"\xef\xbb\xbf")
@@ -57,7 +57,6 @@ def test_add_generates_ids_and_roundtrips(tmp_path):
     ({"телефон": "8 999 123-45-67"}, "телефон"),
     ({"карта_ВВ": "12345678"}, "карта_ВВ"),
     ({"vk": "321"}, "vk"),
-    ({"др": "01.02.1990"}, "др"),
 ])
 def test_duplicate_by_each_filled_field_is_rejected_with_reason(tmp_path, override, expected_label):
     path = tmp_path / "volunteers.csv"
@@ -114,7 +113,7 @@ def test_birth_date_can_be_empty_or_leap_day(tmp_path):
     path = tmp_path / "volunteers.csv"
     vol.add_volunteer({"фамилия": "Без", "имя": "Даты", "др": ""}, path=path)
     added = vol.add_volunteer({"фамилия": "Леапов", "имя": "Февраль", "др": "29.02.2000"}, path=path)
-    assert added["др"] == "29.02.2000"
+    assert added["др"] == "29.02"
 
 
 @pytest.mark.parametrize("raw, expected", [
@@ -140,3 +139,14 @@ def test_filter_searches_name_case_insensitively(tmp_path):
     assert [row["фамилия"] for row in vol.filter_volunteers(rows, "  сидоров ")] == ["Сидоров"]
     assert len(vol.filter_volunteers(rows, "")) == 2
     assert vol.filter_volunteers(rows, "нет такого") == []
+
+
+def test_day_month_and_default_role(tmp_path):
+    path = tmp_path / "volunteers.csv"
+    vol.add_volunteer(BASE, path=path)
+    second = vol.add_volunteer(dict(OTHER, др="01.02", роль="  "), path=path)
+    assert second["роль"] == "волонтёр"
+    assert second["др"] == "01.02"
+    assert vol.birthday_label("29.02") == "29.02"
+    with pytest.raises(vol.VolunteerError):
+        vol.parse_birth_date("31.04")

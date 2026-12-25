@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import re
+import tempfile
 import threading
 from datetime import date, datetime
 from pathlib import Path
@@ -59,12 +60,14 @@ def vk_url(value):
 
 
 def parse_birth_date(value):
-    """Вернуть date из ДД.ММ.ГГГГ; пустое значение → None; иначе VolunteerError."""
+    """ДД.ММ или прежний формат с годом. Для 29 февраля используем високосный год."""
     text = _clean(value)
     if not text:
         return None
+    if re.fullmatch(r"\d{2}\.\d{2}", text):
+        text += ".2000"
     if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", text):
-        raise VolunteerError("Дата рождения должна быть в формате ДД.ММ.ГГГГ.")
+        raise VolunteerError("Введите день и месяц в формате ДД.ММ.")
     try:
         parsed = datetime.strptime(text, "%d.%m.%Y").date()
     except ValueError as exc:
@@ -129,12 +132,38 @@ def _next_id(volunteers):
     return max(numbers, default=0) + 1
 
 
-def _birthday_key(value):
+def birthday_label(value):
     try:
-        parsed = parse_birth_date(value)
+        birthday = parse_birth_date(value)
     except VolunteerError:
         return ""
-    return parsed.strftime("%d.%m.%Y") if parsed else ""
+    return birthday.strftime("%d.%m") if birthday else ""
+
+
+def set_photo(ident, filename, path=VOLUNTEERS_FILE):
+    """Обновить только фото одного человека, сохранив остальные поля и порядок строк."""
+    path = Path(path)
+    with _LOCK:
+        with path.open("r", encoding="utf-8-sig", newline="") as data:
+            reader = csv.DictReader(data, delimiter=";")
+            rows = list(reader)
+            if reader.fieldnames != FIELDNAMES or any(None in row or None in row.values() for row in rows):
+                raise VolunteerError("Проверьте формат списка волонтёров.")
+        matches = [row for row in rows if row["id"] == ident]
+        if not ident.isdigit() or len(matches) != 1:
+            raise VolunteerError("Не удалось однозначно определить волонтёра. Обновите список.")
+        matches[0]["фото"] = filename
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8-sig",
+                                         newline="", delete=False) as data:
+            tmp = Path(data.name)
+        try:
+            with tmp.open("w", encoding="utf-8-sig", newline="") as data:
+                writer = csv.DictWriter(data, fieldnames=FIELDNAMES, delimiter=";")
+                writer.writeheader()
+                writer.writerows(rows)
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def find_duplicates(data, volunteers):
@@ -153,9 +182,6 @@ def find_duplicates(data, volunteers):
             new_value = normalizer(data.get(field))
             if new_value and new_value == normalizer(existing.get(field)):
                 matches.append((field, existing))
-        new_birthday = _birthday_key(data.get("др"))
-        if new_birthday and new_birthday == _birthday_key(existing.get("др")):
-            matches.append(("др", existing))
     return matches
 
 
@@ -170,7 +196,8 @@ def add_volunteer(data, path=VOLUNTEERS_FILE):
     if not fields["фамилия"] or not fields["имя"]:
         raise VolunteerError("Укажите фамилию и имя.")
     birthday = parse_birth_date(fields["др"])
-    fields["др"] = birthday.strftime("%d.%m.%Y") if birthday else ""
+    fields["др"] = birthday.strftime("%d.%m") if birthday else ""
+    fields["роль"] = fields["роль"] or "волонтёр"
     with _LOCK:
         ensure_volunteers_file(path)
         existing = read_volunteers(path)

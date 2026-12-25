@@ -1,6 +1,7 @@
 """Веб-панели EcoAssistant на stdlib http.server (только stdlib + модули проекта)."""
 from __future__ import annotations
 
+import csv
 import hmac
 import html
 import hashlib
@@ -17,6 +18,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from config import VERSION
 import volunteers as vol
+import selection
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +28,7 @@ IMAGE_TYPES = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
     ".gif": "image/gif", ".webp": "image/webp",
 }
-CSP = ("default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; "
+CSP = ("default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; "
        "script-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 PLACEHOLDER_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">'
                    '<rect width="80" height="80" rx="14" fill="#e5f1e6"/>'
@@ -80,6 +82,12 @@ th{background:#eef5ef;color:#234632;font-weight:650;white-space:nowrap}
 tr:last-child td{border-bottom:0}
 td.pick-cell,th.pick-head{width:62px;text-align:center;padding:8px}
 input.pick{width:44px;height:44px;min-width:44px;min-height:44px;cursor:pointer;accent-color:var(--green);vertical-align:middle}
+.vv{font-family:Consolas,monospace;white-space:nowrap;text-align:left;font-variant-numeric:tabular-nums}
+.photo-edit{margin-top:4px;min-width:88px;font-size:14px}
+.photo-edit summary{color:var(--green);cursor:pointer}
+.photo-edit form{display:grid;gap:8px;width:230px;padding:8px 0}
+.photo-edit input{width:100%}
+.vol-table tr:target{background:#e7f5e9}
 .avatar{width:56px;height:56px;object-fit:cover;border-radius:12px;display:block;background:#e8f2e8}
 .muted{color:var(--muted);font-size:.9rem}
 .empty{padding:22px;text-align:center;color:var(--muted)}
@@ -375,6 +383,18 @@ ACTION_JS = r"""
     document.body.appendChild(link);
     link.click();
     link.remove();
+    var ids = picked.map(function (pick) { return pick.dataset.id; }).join(',');
+    var status = document.getElementById('export-status');
+    exportButton.disabled = true;
+    status.textContent = 'Сохраняем выбор…';
+    fetch(exportButton.dataset.stats, {
+      method: 'POST', body: new URLSearchParams({ids: ids}), keepalive: true
+    }).then(function (response) {
+      if (!response.ok) throw new Error();
+      status.textContent = 'Выбор учтён. Порядок обновится при следующем открытии.';
+    }).catch(function () {
+      status.textContent = 'Выгрузка запущена, но статистику сохранить не удалось.';
+    }).finally(function () { exportButton.disabled = false; });
     window.setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   });
   updateCount();
@@ -390,11 +410,11 @@ def _action_row(volunteer, query, photos_dir):
     photo = _photo_url(volunteer.get("фото", ""), query, photos_dir)
     photo_alt = "Фото: " + name
     return f"""<tr data-fio="{_esc(name)}">
-  <td class="pick-cell"><input type="checkbox" class="pick" aria-label="Выбрать: {_esc(name)}" data-fio="{_esc(name)}" data-phone="{_esc(phone)}" data-card="{_esc(card)}" data-role="{_esc(role)}"></td>
+  <td class="pick-cell"><input type="checkbox" class="pick" data-id="{_esc(volunteer.get('id', ''))}" aria-label="Выбрать: {_esc(name)}" data-fio="{_esc(name)}" data-phone="{_esc(phone)}" data-card="{_esc(card)}" data-role="{_esc(role)}"></td>
   <td><img class="avatar" src="{_esc(photo)}" alt="{_esc(photo_alt)}" width="56" height="56" loading="lazy"></td>
   <td>{_esc(name)}</td>
   <td>{_esc(phone) or '<span class="muted">—</span>'}</td>
-  <td>{_esc(card) or '<span class="muted">—</span>'}</td>
+  <td class="vv">{_esc(card) or '<span class="muted">—</span>'}</td>
 </tr>"""
 
 
@@ -430,9 +450,10 @@ def render_action(volunteers, query, photos_dir, error=None, form=None, notice=N
       </table>
     </div>
     <div class="actions">
-      <button type="button" id="export-selected" class="btn btn-primary">Выгрузить выбранных</button>
+      <button type="button" id="export-selected" data-stats="/action/selection?{_esc(query)}" class="btn btn-primary">Выгрузить выбранных</button>
       <span id="selected-count" class="selected" aria-live="polite">Выбрано: 0</span>
     </div>
+    <div class="muted" id="export-status" role="status"></div>
   </section>
   <section class="card" id="add">
     <h2>Добавить волонтёра</h2>
@@ -442,11 +463,11 @@ def render_action(volunteers, query, photos_dir, error=None, form=None, notice=N
       <label>Телефон<input name="телефон" type="tel" maxlength="40" autocomplete="tel" value="{val('телефон')}"></label>
       <label>Карта ВВ<input name="карта_ВВ" maxlength="60" value="{val('карта_ВВ')}"></label>
       <label>ВК (ссылка или id)<input name="vk" maxlength="200" placeholder="https://vk.com/id123 или id123" value="{val('vk')}"></label>
-      <label>Роль<input name="роль" maxlength="100" placeholder="волонтёр" value="{val('роль')}"></label>
-      <label>Дата рождения<input name="др" maxlength="10" placeholder="ДД.ММ.ГГГГ" inputmode="numeric" value="{val('др')}"></label>
+      <label>Роль<input name="роль" maxlength="100" value="{val('роль') or 'волонтёр'}"></label>
+      <label>Дата рождения<input name="др" maxlength="5" placeholder="ДД.ММ" value="{val('др')}"></label>
       <label>Фото — загрузить файл<input type="file" name="photo_file" accept="image/jpeg,image/png,image/gif,image/webp"></label>
       <label>…или имя файла в photos/<input name="photo" maxlength="200" placeholder="ivan.jpg" value="{val('photo')}"></label>
-      <p class="hint full">Обязательны фамилия и имя. ID присваивается автоматически. Фото: JPG, PNG, GIF или WebP до 5 МБ или имя уже существующего файла из photos/. Дубли по ФИО, телефону, карте ВВ, ВК или дате рождения отклоняются.</p>
+      <p class="hint full">Обязательны фамилия и имя. ID присваивается автоматически. Фото: JPG, PNG, GIF или WebP до 5 МБ или имя уже существующего файла из photos/. Дубли по ФИО, телефону, карте ВВ, ВК отклоняются. День рождения укажите без года, например 15.07.</p>
       <div class="full"><button type="submit" class="btn btn-primary">Добавить волонтёра</button></div>
     </form>
   </section>
@@ -454,7 +475,7 @@ def render_action(volunteers, query, photos_dir, error=None, form=None, notice=N
     return render_page("Участники акции", body, query, f"<script>{ACTION_JS}</script>")
 
 
-def render_volunteers(volunteers, query, photos_dir):
+def render_volunteers(volunteers, query, photos_dir, updated=""):
     rows = []
     for item in volunteers:
         name = vol.volunteer_name(item) or "Без имени"
@@ -462,24 +483,37 @@ def render_volunteers(volunteers, query, photos_dir):
         vk_href = vol.vk_url(item.get("vk", ""))
         vk_html = (f'<a class="btn-link" href="{_esc(vk_href)}" target="_blank" rel="noopener noreferrer">{_esc(item.get("vk", ""))}</a>'
                    if vk_href else '<span class="muted">—</span>')
-        rows.append(f"""<tr>
-  <td><img class="avatar" src="{_esc(photo)}" alt="{_esc("Фото: " + name)}" width="56" height="56" loading="lazy"></td>
+        ident = _esc(item.get("id", ""))
+        action = "Заменить" if item.get("фото") else "Добавить"
+        notice = '<div class="notice ok" role="status">Фото сохранено</div>' if ident and updated == ident else ""
+        rows.append(f"""<tr id="v-{ident}">
+  <td>{ident}</td>
+  <td>{notice}<img class="avatar" src="{_esc(photo)}" alt="{_esc("Фото: " + name)}" width="56" height="56" loading="lazy">
+    <details class="photo-edit"><summary>{action} фото</summary>
+      <form method="post" enctype="multipart/form-data" action="/volunteers/photo?{_esc(query)}">
+        <input type="hidden" name="id" value="{ident}">
+        <input type="file" name="photo_file" required aria-label="Фото для {_esc(name)}" accept="image/jpeg,image/png,image/gif,image/webp">
+        <button class="btn btn-primary" type="submit">Сохранить фото</button>
+      </form>
+    </details>
+  </td>
   <td>{_esc(name)}</td>
   <td>{_esc(item.get("телефон", "")) or '<span class="muted">—</span>'}</td>
-  <td>{_esc(item.get("карта_ВВ", "")) or '<span class="muted">—</span>'}</td>
+  <td class="vv">{_esc(item.get("карта_ВВ", "")) or '<span class="muted">—</span>'}</td>
   <td>{vk_html}</td>
   <td>{_esc(item.get("роль", "")) or '<span class="muted">—</span>'}</td>
-  <td>{_esc(item.get("др", "")) or '<span class="muted">—</span>'}</td>
+  <td>{_esc(vol.birthday_label(item.get("др"))) or '<span class="muted">—</span>'}</td>
 </tr>""")
     if not rows:
-        rows = ['<tr><td class="empty" colspan="7">Волонтёров пока нет.</td></tr>']
+        rows = ['<tr><td class="empty" colspan="8">Волонтёров пока нет.</td></tr>']
     body = _page_header("volunteers", query) + f"""
 <main>
   <section class="card">
     <h2>Все волонтёры <span class="muted">— {len(volunteers)}</span></h2>
+    <p class="hint">Для загрузки нажмите «Добавить фото» или «Заменить фото» в строке волонтёра. JPG, PNG, GIF или WebP до 5 МБ.</p>
     <div class="table-wrap">
       <table class="vol-table">
-        <thead><tr><th scope="col">Фото</th><th scope="col">ФИО</th><th scope="col">Телефон</th><th scope="col">Карта ВВ</th><th scope="col">ВК</th><th scope="col">Роль</th><th scope="col">Дата рождения</th></tr></thead>
+        <thead><tr><th scope="col">№</th><th scope="col">Фото</th><th scope="col">ФИО</th><th scope="col">Телефон</th><th scope="col">Карта ВВ</th><th scope="col">ВК</th><th scope="col">Роль</th><th scope="col">Дата рождения</th></tr></thead>
         <tbody>{''.join(rows)}</tbody>
       </table>
     </div>
@@ -556,11 +590,12 @@ def make_handler(secret, bonus_users, volunteers_path, photos_dir):
                 if parts.path == "/action":
                     volunteers = vol.read_volunteers(self.volunteers_path)
                     notice = ("Волонтёр добавлен: " + params["added"][0]) if params.get("added") else None
+                    volunteers = selection.action_order(volunteers, self.volunteers_path)
                     page = render_action(volunteers, auth_query, self.photos_dir, notice=notice)
                     self._send_page(200, page)
                 elif parts.path == "/volunteers":
                     volunteers = vol.read_volunteers(self.volunteers_path)
-                    page = render_volunteers(volunteers, auth_query, self.photos_dir)
+                    page = render_volunteers(volunteers, auth_query, self.photos_dir, params.get("updated", [""])[0])
                     self._send_page(200, page)
                 elif parts.path.startswith("/photos/"):
                     self._serve_photo(unquote(parts.path[len("/photos/"):]))
@@ -621,7 +656,7 @@ def make_handler(secret, bonus_users, volunteers_path, photos_dir):
                     "Нужна персональная ссылка с параметрами u и sig. Получите её у бота командой /bonus.",
                 )
                 return
-            if parts.path != "/action":
+            if parts.path not in ("/action", "/volunteers/photo", "/action/selection"):
                 self._send_error_page(404, "Страница не найдена", "Проверьте адрес страницы.")
                 return
             auth_query = urlencode({"u": user_value, "sig": signature})
@@ -635,6 +670,19 @@ def make_handler(secret, bonus_users, volunteers_path, photos_dir):
                 self._send_error_page(400, "Ошибка формы", str(exc))
                 return
 
+            if parts.path == "/action/selection":
+                try:
+                    rows = vol.read_volunteers(self.volunteers_path)
+                    ok = selection.record_export(self.volunteers_path, fields.get("ids", "").split(","), rows)
+                except (ValueError, OSError, csv.Error):
+                    logger.warning("Не удалось записать статистику выбора участников.")
+                    self._send_error_page(500, "Ошибка", "Не удалось обновить статистику.")
+                    return
+                self._send(200 if ok else 400, "text/plain", b"OK" if ok else b"Invalid selection")
+                return
+            if parts.path == "/volunteers/photo":
+                self._update_photo(fields.get("id", "").strip(), upload, auth_query)
+                return
             saved_path = None
             try:
                 photo_name = fields.get("photo", "").strip()
@@ -655,11 +703,29 @@ def make_handler(secret, bonus_users, volunteers_path, photos_dir):
                     except OSError:
                         logger.exception("Не удалось удалить несохранённое фото %s", saved_path)
                 volunteers = vol.read_volunteers(self.volunteers_path)
+                volunteers = selection.action_order(volunteers, self.volunteers_path)
                 page = render_action(volunteers, auth_query, self.photos_dir, error=str(exc), form=fields)
                 self._send_page(400, page)
                 return
             added_name = vol.volunteer_name(added) or "волонтёр"
             self._redirect("/action?" + urlencode({"u": user_value, "sig": signature, "added": added_name}))
+
+        def _update_photo(self, ident, upload, auth_query):
+            saved_path = None
+            try:
+                if not upload or not upload[0]:
+                    raise vol.VolunteerError("Выберите файл фотографии.")
+                name, saved_path = save_uploaded_photo(*upload, self.photos_dir)
+                vol.set_photo(ident, name, self.volunteers_path)
+            except (vol.VolunteerError, OSError, csv.Error, UnicodeError) as exc:
+                if saved_path is not None:
+                    saved_path.unlink(missing_ok=True)
+                if isinstance(exc, vol.VolunteerError):
+                    self._send_error_page(400, "Фото не сохранено", str(exc))
+                else:
+                    self._send_error_page(500, "Фото не сохранено", "Проверьте доступ к папке photos и закройте таблицу в Excel.")
+                return
+            self._redirect(f"/volunteers?{auth_query}&updated={ident}#v-{ident}")
 
     Handler.secret = secret
     Handler.bonus_users = frozenset(int(user_id) for user_id in bonus_users)

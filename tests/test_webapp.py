@@ -142,7 +142,7 @@ def test_volunteers_page_shows_all_fields_and_vk_link(site):
     status, _, data = request(site["port"], "GET", "/volunteers?" + site["query"])
     assert status == 200
     text = data.decode("utf-8")
-    for expected in ("Иванов Иван", "+7 999 123-45-67", "1234 5678", "волонтёр", "01.02.1990"):
+    for expected in ("Иванов Иван", "+7 999 123-45-67", "1234 5678", "волонтёр", "01.02", "Заменить фото", "№"):
         assert expected in text
     assert text.count("<html") == 1 and text.count("<footer>") == 1
     assert "token=" not in text
@@ -174,7 +174,7 @@ def test_post_adds_volunteer_with_uploaded_photo(site):
     assert len(rows) == 2
     added = rows[1]
     assert (added["id"], added["фамилия"], added["имя"], added["роль"], added["др"]) == (
-        "2", "Петров", "Пётр", "координатор", "02.03.1991",
+        "2", "Петров", "Пётр", "координатор", "02.03",
     )
     assert added["фото"].endswith(".png") and (site["photos"] / added["фото"]).read_bytes() == PNG
     assert added["фото"] != "ivan.png"
@@ -249,3 +249,87 @@ def test_bad_signature_for_post_is_forbidden_and_oversized_body_is_413(site):
     )
     assert status == 413
     assert len(vol.read_volunteers(site["volunteers"])) == 1
+
+
+def test_upload_to_existing_volunteer(site):
+    vol.add_volunteer({"фамилия": "Лес", "имя": "Анна", "др": "04.05"}, path=site["volunteers"])
+    before = vol.read_volunteers(site["volunteers"])
+    for ident in ("2", "1"):
+        body, content_type = multipart({"id": ident}, ("фото.png", "image/png", PNG))
+        status, headers, _ = request(site["port"], "POST", "/volunteers/photo?" + site["query"],
+                                     body, {"Content-Type": content_type})
+        assert status == 303
+        assert headers["location"].endswith("#v-" + ident)
+        after = vol.read_volunteers(site["volunteers"])
+        name = after[int(ident)-1]["фото"]
+        assert name and name != "ivan.png"
+        before[int(ident)-1]["фото"] = name
+        assert after == before
+        assert (site["photos"] / name).read_bytes() == PNG
+        page = request(site["port"], "GET", headers["location"].split("#")[0])[2].decode()
+        assert "Фото сохранено" in page and 'class="vv"' in page and "01.02.1990" not in page
+        assert request(site["port"], "GET", "/photos/" + webapp.quote(name) + "?" + site["query"])[2] == PNG
+
+
+def test_photo_failure_preserves_files_and_data(site):
+    original = site["volunteers"].read_bytes()
+    for ident, data in (("99", PNG), ("1", b"broken"), ("1", b"")):
+        body, content_type = multipart({"id": ident}, ("image.png", "image/png", data))
+        status, _, _ = request(site["port"], "POST", "/volunteers/photo?" + site["query"],
+                               body, {"Content-Type": content_type})
+        assert status == 400
+        assert site["volunteers"].read_bytes() == original
+        assert [p.name for p in site["photos"].iterdir()] == ["ivan.png"]
+
+
+def test_selection_order_groups_families_and_keeps_directory(site):
+    import json
+    import re
+    from urllib.parse import urlencode
+
+    path = site["volunteers"]
+    for surname, name in [("Петрова", "Оля"), ("Смирнов", "Лев"), ("Петров", "Пётр")]:
+        vol.add_volunteer({"фамилия": surname, "имя": name}, path)
+    original = path.read_bytes()
+    stats = path.with_suffix(".selection.json")
+    stats.write_text('{"priority":["3"],"counts":{}}', encoding="utf8")
+
+    def page(route):
+        status, _, content = request(site["port"], "GET", route + "?" + site["query"])
+        assert status == 200
+        return content.decode()
+
+    def export(ids):
+        return request(site["port"], "POST", "/action/selection?" + site["query"],
+                       body=urlencode({"ids": ids}), headers={"Content-Type": "application/x-www-form-urlencoded"})[0]
+
+    action = page("/action")
+    assert 'data-stats="/action/selection?' in action
+    assert re.findall(r'data-id="(\d+)"', action) == ["3", "1", "2", "4"]
+    assert export("4,4,3") == 200
+    assert json.loads(stats.read_text())["counts"] == {"4": 1, "3": 1}
+    assert export("4") == 200
+    assert re.findall(r'data-id="(\d+)"', page("/action")) == ["4", "2", "3", "1"]
+    assert re.findall(r'<tr id="v-(\d+)"', page("/volunteers")) == ["1", "2", "3", "4"]
+    assert path.read_bytes() == original
+    saved = stats.read_bytes()
+    assert export("1,999") == 400
+    assert export("") == 400
+    assert stats.read_bytes() == saved
+
+
+def test_selection_sort_and_storage_error(site):
+    import selection
+    from urllib.parse import urlencode
+
+    path = site["volunteers"]
+    rows = [{"id": str(i), "фамилия": name} for i, name in enumerate(
+        ["Страховская", "Фёдоров", "СТРАХОВСКИЙ", "Федорова", "Смирнова"])]
+    assert [v["id"] for v in selection.action_order(rows, path)] == ["0", "2", "1", "3", "4"]
+    stats = path.with_suffix(".selection.json")
+    stats.write_text("invalid", encoding="utf8")
+    assert request(site["port"], "GET", "/action?" + site["query"])[0] == 200
+    status, _, _ = request(site["port"], "POST", "/action/selection?" + site["query"],
+                           body=urlencode({"ids": "1"}), headers={"Content-Type": "application/x-www-form-urlencoded"})
+    assert status == 500
+    assert stats.read_text() == "invalid"

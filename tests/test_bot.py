@@ -205,3 +205,33 @@ def test_stats_wrappers_use_id_and_units(tmp_path):
     assert "Макулатура (Тетрапак): 3.5 кг" in total
     assert "Стекло: 3 мешков" in total
     assert bot.get_total_stats(path=tmp_path / "missing.csv") == "Нет ни одной записи."
+
+
+def test_cookie_button_and_access(monkeypatch, tmp_path):
+    allow(monkeypatch)
+    monkeypatch.setattr(config, "VOLUNTEERS_FILE", tmp_path / "volunteers.csv")
+    vk = FakeVK()
+    state = {}
+    label = "Потянуть эко-печеньку"
+    for user_id in (101, 303):
+        bot.handle_message(vk, user_id, "привет", state)
+        assert label in button_labels(vk.messages.sent[-1]["keyboard"])
+        assert label in button_labels(bot.get_main_keyboard(user_id))
+    bot.handle_message(vk, 303, label, state)
+    assert "\n\n" in vk.messages.sent[-1]["message"]
+    assert not state
+    bot.handle_message(vk, 404, "/cookie", state)
+    assert vk.messages.sent[-1]["message"] == "Доступ запрещён."
+
+
+def test_cookie_does_not_interrupt_weight(monkeypatch, tmp_path):
+    allow(monkeypatch)
+    monkeypatch.setattr(config, "VOLUNTEERS_FILE", tmp_path / "volunteers.csv")
+    vk = FakeVK()
+    state = {101: {"step": "awaiting_weight", "fraction": "Металл", "subtype": "Жесть"}}
+    before = state[101].copy()
+    for text in ("/cookie", "Потянуть эко-печеньку"):
+        bot.handle_message(vk, 101, text, state)
+        assert state == {101: before}
+        assert "keyboard" not in vk.messages.sent[-1]
+    assert vk.messages.sent[-1]["message"] == vk.messages.sent[-2]["message"]
